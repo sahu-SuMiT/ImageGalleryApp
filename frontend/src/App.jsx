@@ -8,24 +8,6 @@ const API_BASE = rawBackendUrl
 
 const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim() || "";
 
-// Utility to decode Google JWT token client-side without extra dependencies
-function parseJwt(token) {
-  try {
-    const base64Url = token.split(".")[1];
-    const base64 = base64Url.replace(/-/g, "+").replace(/_/g, "/");
-    const jsonPayload = decodeURIComponent(
-      atob(base64)
-        .split("")
-        .map((c) => "%" + ("00" + c.charCodeAt(0).toString(16)).slice(-2))
-        .join("")
-    );
-    return JSON.parse(jsonPayload);
-  } catch (err) {
-    console.error("JWT parse error:", err);
-    return {};
-  }
-}
-
 const createImage = (file) => ({
   id: `${file.name}-${file.lastModified}-${Math.random()}`,
   name: file.name || "Pasted image",
@@ -70,18 +52,30 @@ function App() {
         try {
           window.google.accounts.id.initialize({
             client_id: GOOGLE_CLIENT_ID,
-            callback: (response) => {
-              if (response?.credential) {
-                const payload = parseJwt(response.credential);
+            callback: async (response) => {
+              if (!response?.credential) return;
+              try {
+                const res = await fetch(`${API_BASE}/auth/google`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ credential: response.credential }),
+                });
+                const data = await res.json();
+                if (!res.ok || !data?.token || !data?.user) {
+                  throw new Error(data?.error || "Google sign-in failed.");
+                }
                 const userData = {
-                  token: response.credential,
-                  id: payload.sub,
-                  name: payload.name || "Google User",
-                  email: payload.email,
-                  picture: payload.picture,
+                  token: data.token,
+                  id: data.user.id,
+                  name: data.user.name || "Google User",
+                  email: data.user.email,
+                  picture: data.user.picture,
                 };
                 setUser(userData);
                 localStorage.setItem("gallery_google_user", JSON.stringify(userData));
+              } catch (err) {
+                console.error("Google sign-in exchange failed:", err);
+                alert(err.message || "Could not complete Google sign-in. Please try again.");
               }
             },
           });

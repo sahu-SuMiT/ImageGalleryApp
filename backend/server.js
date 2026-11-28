@@ -11,7 +11,12 @@ import {
   uploadToCloudinary,
   deleteFromCloudinary,
 } from "./cloudinaryConfig.js";
-import { authMiddleware } from "./authMiddleware.js";
+import {
+  authMiddleware,
+  SESSION_TTL_SECONDS,
+  signSessionToken,
+  verifyGoogleCredential,
+} from "./authMiddleware.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -77,6 +82,33 @@ app.get("/api/health", (req, res) => {
 app.get("/api/config", (req, res) => {
   res.json(getConfigStatus());
 });
+
+// Exchange Google ID token for a 7-day app session token
+app.post(
+  "/api/auth/google",
+  asyncHandler(async (req, res) => {
+    const credential = req.body?.credential?.trim();
+    if (!credential) {
+      return res.status(400).json({ error: "Google credential is required." });
+    }
+
+    try {
+      const user = await verifyGoogleCredential(credential);
+      const token = signSessionToken(user);
+      return res.json({
+        success: true,
+        token,
+        user,
+        expiresIn: SESSION_TTL_SECONDS,
+      });
+    } catch (err) {
+      console.error("Google sign-in exchange failed:", err.message);
+      return res.status(401).json({
+        error: "Invalid or expired Google credential. Please try again.",
+      });
+    }
+  })
+);
 
 // Verify current authenticated user
 app.get("/api/auth/me", authMiddleware, (req, res) => {
