@@ -90,6 +90,7 @@ export async function uploadToCloudinary(
         resource_type: "image",
         filename_override: originalname,
         use_filename: true,
+        context: originalname ? { original_name: originalname } : undefined,
       },
       (error, result) => {
         if (error) {
@@ -109,6 +110,50 @@ export async function deleteFromCloudinary(publicId) {
     throw new Error("Cloudinary credentials not configured.");
   }
   return await cloudinary.uploader.destroy(publicId, { invalidate: true });
+}
+
+export async function listUserImagesFromCloudinary(userId) {
+  if (!isCloudinaryConfigured()) {
+    throw new Error("Cloudinary credentials not configured.");
+  }
+
+  const prefix = `image_gallery/users/${userId}/`;
+  const resources = [];
+  let nextCursor;
+
+  do {
+    const result = await cloudinary.api.resources({
+      type: "upload",
+      resource_type: "image",
+      prefix,
+      max_results: 500,
+      context: true,
+      ...(nextCursor ? { next_cursor: nextCursor } : {}),
+    });
+
+    if (Array.isArray(result.resources)) {
+      resources.push(...result.resources);
+    }
+    nextCursor = result.next_cursor;
+  } while (nextCursor);
+
+  return resources
+    .map((resource) => {
+      const baseName = path.posix.basename(resource.public_id);
+      const fallbackName = resource.format ? `${baseName}.${resource.format}` : baseName;
+      return {
+        id: resource.public_id,
+        userId,
+        name: resource.context?.custom?.original_name || fallbackName,
+        url: resource.secure_url || resource.url,
+        public_id: resource.public_id,
+        format: resource.format,
+        bytes: resource.bytes,
+        storage: "cloudinary",
+        createdAt: resource.created_at,
+      };
+    })
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 }
 
 export { cloudinary };

@@ -10,6 +10,7 @@ import {
   saveConfig,
   uploadToCloudinary,
   deleteFromCloudinary,
+  listUserImagesFromCloudinary,
 } from "./cloudinaryConfig.js";
 import {
   authMiddleware,
@@ -158,6 +159,7 @@ export async function syncLocalImagesToCloudinary() {
         mimetype,
         userFolder
       );
+      img.id = cloudResult.public_id;
       img.url = cloudResult.secure_url || cloudResult.url;
       img.public_id = cloudResult.public_id;
       img.storage = "cloudinary";
@@ -221,9 +223,22 @@ app.get(
   "/api/images",
   authMiddleware,
   asyncHandler(async (req, res) => {
-    const allImages = getStoredImages();
-    // Return strictly images created by this user
-    const userImages = allImages.filter((img) => img.userId === req.user.id);
+    const allStored = getStoredImages();
+    const pendingLocalImages = allStored.filter(
+      (img) =>
+        img.userId === req.user.id &&
+        img.storage === "local_pending_cloudinary"
+    );
+
+    if (isCloudinaryConfigured()) {
+      const cloudImages = await listUserImagesFromCloudinary(req.user.id);
+      return res.json({
+        success: true,
+        images: [...pendingLocalImages, ...cloudImages],
+      });
+    }
+
+    const userImages = allStored.filter((img) => img.userId === req.user.id);
     res.json({
       success: true,
       images: userImages,
@@ -260,7 +275,7 @@ app.post(
           );
 
           uploadedImages.push({
-            id: imageId,
+            id: cloudResult.public_id,
             userId: req.user.id,
             userEmail: req.user.email,
             name: originalName,
@@ -377,6 +392,30 @@ app.post(
       await removeImageFromStorageAndDb(target);
     }
 
+    const deletedSet = new Set(
+      targetsToDelete.flatMap((t) => [t.id, t.public_id].filter(Boolean))
+    );
+
+    // Also delete directly from Cloudinary if an ID is a user-owned public_id not in local JSON
+    let cloudDeletedCount = 0;
+    const userPrefix = `image_gallery/users/${req.user.id}/`;
+    if (isCloudinaryConfigured()) {
+      for (const id of ids) {
+        if (
+          typeof id === "string" &&
+          !deletedSet.has(id) &&
+          id.startsWith(userPrefix)
+        ) {
+          try {
+            await deleteFromCloudinary(id);
+            cloudDeletedCount++;
+          } catch (err) {
+            console.warn(`Cloudinary delete warning for ${id}:`, err.message);
+          }
+        }
+      }
+    }
+
     const updatedList = currentList.filter(
       (item) => !targetsToDelete.some((t) => t.id === item.id)
     );
@@ -384,14 +423,14 @@ app.post(
 
     return res.json({
       success: true,
-      deletedCount: targetsToDelete.length,
+      deletedCount: targetsToDelete.length + cloudDeletedCount,
     });
   })
 );
 
 // Single delete endpoint (only deletes if owned by authenticated user)
 app.delete(
-  "/api/images/:id",
+  "/api/images/:id(*)",
   authMiddleware,
   asyncHandler(async (req, res) => {
     const { id } = req.params;
@@ -401,6 +440,16 @@ app.delete(
     );
 
     if (!targetImage) {
+      const userPrefix = `image_gallery/users/${req.user.id}/`;
+      if (isCloudinaryConfigured() && id.startsWith(userPrefix)) {
+        await deleteFromCloudinary(id);
+        return res.json({
+          success: true,
+          message: "Image successfully deleted",
+          deletedId: id,
+          public_id: id,
+        });
+      }
       return res.status(404).json({ error: "Image not found in gallery" });
     }
 
